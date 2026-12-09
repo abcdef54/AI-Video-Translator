@@ -45,22 +45,25 @@ def safe_next(iterator):
 
 def load_model(size_name):
     global GLOBAL_MODEL, CURRENT_MODEL_SIZE
-    if GLOBAL_MODEL is not None:
-        del GLOBAL_MODEL
-        gc.collect()
-        if torch.cuda.is_available(): torch.cuda.empty_cache()
+    if size_name not in model_map:
+        return False
 
     print(f"Loading {size_name}...")
     try:
         model_path = f"{LOCAL_MODEL_DIR}/{size_name}"
-        if os.path.exists(model_path):
-            GLOBAL_MODEL = WhisperModel(model_path, device=device, compute_type=compute_type)
-        else:
-            GLOBAL_MODEL = WhisperModel(size_name, device=device, compute_type=compute_type)
-        CURRENT_MODEL_SIZE = model_map[size_name]
-        return True
+        model_source = model_path if os.path.exists(model_path) else size_name
+        new_model = WhisperModel(model_source, device=device, compute_type=compute_type)
     except Exception:
         return False
+
+    old_model = GLOBAL_MODEL
+    GLOBAL_MODEL = new_model
+    CURRENT_MODEL_SIZE = model_map[size_name]
+    if old_model is not None:
+        del old_model
+        gc.collect()
+        if torch.cuda.is_available(): torch.cuda.empty_cache()
+    return True
 
 load_model("large-v3") 
 
@@ -68,14 +71,15 @@ load_model("large-v3")
 async def upload_file(file: UploadFile = File(...)):
     try:
         file_id = str(uuid.uuid4())
-        file_path = f"{file_id}_{file.filename}"
+        safe_filename = os.path.basename(file.filename or "upload")
+        file_path = f"{file_id}_{safe_filename}"
 
         with open(file_path, 'wb+') as buffer:
             shutil.copyfileobj(file.file, buffer)
         
         return {"status" : "success", "file_path" : file_path}
     except Exception as e:
-        return {"status" : "erorr", "message" : str(e)}
+        return {"status" : "error", "message" : str(e)}
 
 @app.websocket("/ws/translate")
 async def websocket_endpoint(websocket: WebSocket):
@@ -103,7 +107,7 @@ async def websocket_endpoint(websocket: WebSocket):
             action = command.get("action")
 
             # Cancel existing task before major changes
-            if action in {"load_video", "change_language", "translate"}:
+            if action in {"load_video", "load_file", "change_language", "translate"}:
                 if transcription_task and not transcription_task.done():
                     transcription_task.cancel()
                     try:
@@ -149,8 +153,15 @@ async def websocket_endpoint(websocket: WebSocket):
                         "message" : str(e)
                     })
                     continue
-                
-                duration = len(audio_array) / 16000.0 if audio_array is not None else 0
+
+                if audio_file is None or audio_array is None:
+                    await websocket.send_json({
+                        "status" : "Error loading audio",
+                        "message" : "Could not download or decode audio"
+                    })
+                    continue
+
+                duration = len(audio_array) / 16000.0
                 start_time = float(command.get("timestamp", 0.0))
 
                 if command.get("language", "zh"):
@@ -176,6 +187,16 @@ async def websocket_endpoint(websocket: WebSocket):
 
             
             elif action == "load_file":
+                model_size = command.get("model_size")
+                if model_size and model_size != stream_state["model_size"]:
+                    await websocket.send_json({"status" : f"Switching to {model_size}..."})
+                    success = await asyncio.to_thread(load_model, model_size)
+                    if success:
+                        stream_state["model_size"] = model_size
+                        await websocket.send_json({"status" : "New Model Ready", "model_size" : stream_state["model_size"]})
+                    else:
+                        await websocket.send_json({"status" : "Failed to change Model size", "model_size" : stream_state["model_size"]})
+
                 file_path = command.get("file_path")
                 if not file_path or not os.path.exists(file_path):
                     await websocket.send_json({"status": "Error: File not found on server"})
@@ -191,7 +212,11 @@ async def websocket_endpoint(websocket: WebSocket):
                     await websocket.send_json({"status": "Error processing audio", "message": str(e)})
                     continue
 
-                duration = len(audio_array) / 16000.0 if audio_array is not None else 0
+                if audio_array is None:
+                    await websocket.send_json({"status": "Error processing audio", "message": "Could not decode audio"})
+                    continue
+
+                duration = len(audio_array) / 16000.0
                 start_time = float(command.get("timestamp", 0.0))
 
                 if command.get("language", "zh"): stream_state["language"] = command.get("language", "zh")
