@@ -6,4 +6,4 @@ print("Downloading 'large-v3' model to ./models/large-v3 ...")
 model_path = download_model("large-v3", output_dir="./models/large-v3")
 
 print(f"Model downloaded successfully to: {model_path}")
-print("You can now run backend.py!")
+print("You can now run backend/main.py!")

@@ -26,9 +26,15 @@ docker rm "$CONTAINER_NAME" >/dev/null 2>&1
 
 # 3. Start container
 echo "[INFO] Starting Backend Container..."
+mkdir -p "$(pwd)/models"
 if command -v nvidia-smi >/dev/null 2>&1; then
     echo "[INFO] Nvidia GPU detected. Starting container with GPU support..."
-    docker run -d --name "$CONTAINER_NAME" --gpus all -p 8000:8000 -v "$(pwd)/models:/app/models" "$IMAGE_NAME"
+    if ! docker run -d --name "$CONTAINER_NAME" --gpus all -p 8000:8000 -v "$(pwd)/models:/app/models" "$IMAGE_NAME"; then
+        # nvidia-smi can exist without the Docker GPU runtime; fall back to CPU.
+        echo "[WARN] GPU container failed to start. Falling back to CPU..."
+        docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1
+        docker run -d --name "$CONTAINER_NAME" -p 8000:8000 -v "$(pwd)/models:/app/models" "$IMAGE_NAME"
+    fi
 else
     echo "[INFO] No Nvidia GPU detected. Starting container on CPU..."
     docker run -d --name "$CONTAINER_NAME" -p 8000:8000 -v "$(pwd)/models:/app/models" "$IMAGE_NAME"
@@ -41,7 +47,7 @@ fi
 
 # 4. Start Frontend HTTP Server
 echo "[INFO] Starting Frontend Server..."
-cd frontend
+cd frontend || exit 1
 python3 -m http.server 5500 &
 FRONTEND_PID=$!
 cd ..
@@ -74,6 +80,13 @@ else
 fi
 
 # Setup cleanup on script exit
-trap "echo '[INFO] Stopping frontend and container...'; kill $FRONTEND_PID; docker stop $CONTAINER_NAME; exit" INT TERM
+cleanup() {
+    echo '[INFO] Stopping frontend and container...'
+    kill "$FRONTEND_PID" >/dev/null 2>&1
+    docker stop "$CONTAINER_NAME" >/dev/null 2>&1
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 echo "System is running! Press [Ctrl+C] to stop the frontend server and backend container."
 wait

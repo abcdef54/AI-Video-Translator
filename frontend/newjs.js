@@ -44,10 +44,10 @@ document.addEventListener('DOMContentLoaded', () => {
         playerContainer: document.getElementById('player')
     };
 
-    window.switchMode = (mode) => {
+    window.switchMode = (mode, evt) => {
         currentMode = mode;
         document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
-        event.target.classList.add('active');
+        if (evt && evt.currentTarget) evt.currentTarget.classList.add('active');
 
         if (mode === 'url') {
             elements.urlSection.classList.remove('hidden');
@@ -170,6 +170,12 @@ document.addEventListener('DOMContentLoaded', () => {
             const result = await response.json();
 
             if (result.status === 'success') {
+                if (!ws || ws.readyState !== WebSocket.OPEN) {
+                    alert("WebSocket is not connected. Please wait and try again.");
+                    setUiLock(false);
+                    lockConfig(false);
+                    return;
+                }
                 updateStatus("Processing audio...");
 
                 state.url = "local_file";
@@ -188,12 +194,14 @@ document.addEventListener('DOMContentLoaded', () => {
             } else {
                 alert("Upload failed: " + result.message);
                 setUiLock(false);
+                lockConfig(false);
             }
 
         } catch (error) {
             console.error(error);
             alert("Error uploading file");
             setUiLock(false);
+            lockConfig(false);
         }
     });
 
@@ -222,6 +230,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function updateStatus(message) {
+        if (typeof message !== 'string') return;
         if (!message.includes("Waiting") || elements.subtitleText.innerText.includes("[SYSTEM]")) {
             elements.subtitleText.innerText = `[SYSTEM] ${message}`;
             elements.subtitleText.style.color = '#eeeeee';
@@ -236,10 +245,23 @@ document.addEventListener('DOMContentLoaded', () => {
         };
 
         ws.onmessage = (event) => {
-            const data = JSON.parse(event.data);
+            let data;
+            try {
+                data = JSON.parse(event.data);
+            } catch (e) {
+                console.error("Invalid server message", e);
+                return;
+            }
 
             if (data.status) {
                 updateStatus(data.status);
+
+                if (data.status.startsWith("Error") || data.status === "Invalid URL") {
+                    state.isStreamRunning = false;
+                    state.isReady = false;
+                    setUiLock(false);
+                    lockConfig(false);
+                }
 
                 if (data.status === "Ready to play") {
                     state.isReady = true;
@@ -332,12 +354,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
             else if (data.type === "completed") {
                 state.isCompleted = true;
+                state.isStreamRunning = false;
                 if (elements.extractBtn) {
                     elements.extractBtn.disabled = false;
                     elements.extractBtn.removeAttribute('title');
                 }
                 setUiLock(false);
                 updateStatus("Transcription and translation completed!");
+            }
+
+            else if (data.type === "error") {
+                updateStatus(data.message || "Error");
             }
 
             else if (data.type === "transcript_csv") {
@@ -369,7 +396,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 else if (data.language === state.language) {
                     if (!state.subtitles.find(sub => sub.start == data.start)) {
                         state.subtitles.push(data)
-                        console.log(`Received subtitle: [${data.start.toFixed(2)}s - ${data.end.toFixed(2)}s] ${data.text}`);
+                        console.log(`Received subtitle: [${Number(data.start).toFixed(2)}s - ${Number(data.end).toFixed(2)}s] ${data.text}`);
                     }
 
                     if (state.firstPlay && state.subtitles.length > 0) {
@@ -431,7 +458,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // new logic
         if (state.subtitles && state.subtitles.length >= 1) {
-            const max_start = Math.max(...state.subtitles.map(s => s.start));
+            let max_start = -Infinity;
+            for (const sub of state.subtitles) {
+                if (sub.start > max_start) max_start = sub.start;
+            }
             if (max_start >= timestamp) {
                 // the backend has already processed past this point
                 // if there are no sub them it must have been silence
@@ -480,6 +510,10 @@ document.addEventListener('DOMContentLoaded', () => {
             if (state.language === new_language) return;
 
             if (state.url) {
+                if (!ws || ws.readyState !== WebSocket.OPEN) {
+                    updateStatus("WebSocket is not connected. Please wait and try again.");
+                    return;
+                }
                 setUiLock(true)
                 ws.send(JSON.stringify({
                     action: "change_language",
@@ -541,6 +575,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
 
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                alert("WebSocket is not connected. Please wait and try again.");
+                return;
+            }
             setUiLock(true);
             lockConfig(true);
             ws.send(JSON.stringify({
