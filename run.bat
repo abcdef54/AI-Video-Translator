@@ -30,10 +30,16 @@ docker rm %CONTAINER_NAME% >nul 2>nul
 
 :: 3. Start container
 echo [INFO] Starting Backend Container...
+if not exist "%CD%\models" mkdir "%CD%\models"
 where nvidia-smi >nul 2>nul
 if %ERRORLEVEL% equ 0 (
     echo [INFO] Nvidia GPU detected. Starting container with GPU support...
     docker run -d --name %CONTAINER_NAME% --gpus all -p 8000:8000 -v "%CD%/models:/app/models" %IMAGE_NAME%
+    if !ERRORLEVEL! neq 0 (
+        echo [WARN] GPU container failed to start. Falling back to CPU...
+        docker rm -f %CONTAINER_NAME% >nul 2>nul
+        docker run -d --name %CONTAINER_NAME% -p 8000:8000 -v "%CD%/models:/app/models" %IMAGE_NAME%
+    )
 ) else (
     echo [INFO] No Nvidia GPU detected. Starting container on CPU...
     docker run -d --name %CONTAINER_NAME% -p 8000:8000 -v "%CD%/models:/app/models" %IMAGE_NAME%
